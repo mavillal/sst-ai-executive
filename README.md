@@ -70,6 +70,9 @@ Este repositorio también puede operar como base de trabajo para:
 - Iteración rápida de diseño y conversión.
 - Coordinación entre marketing, producto y desarrollo.
 
+## Contacto
+https://www.linkedin.com/in/mariovillalobosreyes/
+
 ## Estado
 
 Repositorio activo para evolución de la presencia digital de SST AI Executive.
