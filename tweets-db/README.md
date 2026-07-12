@@ -11,7 +11,7 @@ de datos SQLite.
 | `schema.sql` | Esquema SQLite: `profiles`, `tweets`, `media`, `hashtags` + vista `tweets_by_year` |
 | `extract_tweets.py` | Extractor principal (sindicación de Twitter → Nitter como respaldo). Solo biblioteca estándar de Python 3. |
 | `seed_from_websearch.py` | Siembra inicial con los datos verificables vía buscadores |
-| `kumiko_shiraki.db` | La base de datos (perfil + 10 tweets sembrados) |
+| `kumiko_shiraki.db` | La base de datos (perfil + 15 tweets sembrados) |
 
 ## Uso
 
@@ -33,6 +33,31 @@ SELECT * FROM tweets_by_year;                          -- actividad por año
 SELECT text, likes FROM tweets ORDER BY likes DESC;    -- más populares
 SELECT tag, COUNT(*) FROM hashtags GROUP BY tag;       -- hashtags frecuentes
 ```
+
+## Hilos (auto-respuestas)
+
+La cuenta añade mucha información **respondiendo a sus propias publicaciones**
+(hilos), así que el modelo los trata como entidad de primera clase:
+
+- `tweets.is_self_reply` — 1 cuando el tweet responde a un tweet propio.
+- `tweets.thread_root_id` — el tweet raíz del hilo (se rellena con
+  `resolve_threads()` tras cada extracción).
+- Vista `threads` — reconstruye cada hilo en orden de lectura
+  (raíz → respuestas, con `depth`).
+
+```sql
+-- Leer un hilo completo:
+SELECT depth, created_at, text FROM threads WHERE root_id = :tweet_id;
+
+-- Hilos más largos (dónde concentra más información):
+SELECT root_id, COUNT(*) AS n FROM threads GROUP BY root_id ORDER BY n DESC;
+```
+
+El extractor captura las auto-respuestas por dos vías: la API de sindicación
+(campo `in_reply_to_screen_name`) y la página `/{user}/with_replies` de Nitter
+(bloque `replying-to`). Los buscadores web **no indexan las respuestas**, por lo
+que los hilos no pudieron sembrarse desde este entorno: aparecerán al ejecutar
+`extract_tweets.py` con acceso a red.
 
 ## Perfil de la cuenta (análisis)
 

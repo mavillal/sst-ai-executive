@@ -10,7 +10,8 @@ marcados con text_complete=0 son fragmentos truncados por el buscador;
 
 from pathlib import Path
 
-from extract_tweets import open_db, snowflake_to_iso, upsert_profile, upsert_tweet
+from extract_tweets import (open_db, resolve_threads, snowflake_to_iso,
+                            upsert_profile, upsert_tweet)
 
 USER_ID = 147139580  # ID numérico de la cuenta (fuente: twfan.net/user/147139580)
 SCREEN = "kumiko_shiraki"
@@ -32,6 +33,12 @@ PROFILE = {
 
 # (tweet_id, texto, text_complete)
 TWEETS = [
+    (1349280175826083840, None, 0),
+    (1374103706384306177, None, 0),
+    (1409062950040604676,
+     "「FDR.」のフリー素材がお洒落すぎて、どこからDLすれば良い…", 0),
+    (1428645343848185860, None, 0),
+    (1572149273558650883, None, 0),
     (1316302955402817537,
      "安藤広大先生（@ikuve）の『できる課長は「これ」をやらない！』パワポ図解です♪ "
      "課長に限らず、社長以外の中間管理職全員が対象です。会社組織が機能しない時、"
@@ -72,6 +79,7 @@ def main() -> None:
                 "source": "websearch",
                 "text_complete": complete,
             })
+        resolve_threads(conn)
     n = conn.execute("SELECT COUNT(*) FROM tweets").fetchone()[0]
     print(f"{db.name}: perfil + {n} tweets sembrados.")
 

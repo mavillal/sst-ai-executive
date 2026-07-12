@@ -84,6 +84,7 @@ def upsert_tweet(conn: sqlite3.Connection, t: dict) -> None:
     t.setdefault("lang", None)
     t.setdefault("is_retweet", 0)
     t.setdefault("is_reply", 0)
+    t.setdefault("is_self_reply", 0)
     t.setdefault("reply_to_id", None)
     t.setdefault("likes", None)
     t.setdefault("retweets", None)
@@ -94,13 +95,16 @@ def upsert_tweet(conn: sqlite3.Connection, t: dict) -> None:
     t.setdefault("permalink", f"https://x.com/i/status/{t['tweet_id']}")
     conn.execute(
         """INSERT INTO tweets (tweet_id, user_id, created_at, text, lang, is_retweet,
-                               is_reply, reply_to_id, likes, retweets, replies, views,
-                               permalink, source, text_complete)
+                               is_reply, is_self_reply, reply_to_id, likes, retweets,
+                               replies, views, permalink, source, text_complete)
            VALUES (:tweet_id, :user_id, :created_at, :text, :lang, :is_retweet,
-                   :is_reply, :reply_to_id, :likes, :retweets, :replies, :views,
-                   :permalink, :source, :text_complete)
+                   :is_reply, :is_self_reply, :reply_to_id, :likes, :retweets,
+                   :replies, :views, :permalink, :source, :text_complete)
            ON CONFLICT(tweet_id) DO UPDATE SET
              text=CASE WHEN excluded.text_complete=1 THEN excluded.text ELSE COALESCE(text, excluded.text) END,
+             is_reply=MAX(is_reply, excluded.is_reply),
+             is_self_reply=MAX(is_self_reply, excluded.is_self_reply),
+             reply_to_id=COALESCE(excluded.reply_to_id, reply_to_id),
              likes=COALESCE(excluded.likes, likes),
              retweets=COALESCE(excluded.retweets, retweets),
              replies=COALESCE(excluded.replies, replies),
@@ -157,6 +161,8 @@ def fetch_syndication(screen_name: str) -> tuple[dict | None, list[dict]]:
             "lang": tw.get("lang"),
             "is_retweet": 1 if tw.get("retweeted_status") else 0,
             "is_reply": 1 if tw.get("in_reply_to_status_id_str") else 0,
+            "is_self_reply": 1 if (tw.get("in_reply_to_screen_name") or "").lower()
+                                  == screen_name.lower() else 0,
             "reply_to_id": int(tw["in_reply_to_status_id_str"])
                            if tw.get("in_reply_to_status_id_str") else None,
             "likes": tw.get("favorite_count"),
@@ -178,40 +184,74 @@ def parse_nitter_stat(block: str, icon: str) -> int | None:
     return int(m.group(1).replace(",", "").replace(".", "")) if m else None
 
 
+def parse_nitter_page(page: str, screen_name: str, base: str) -> list[dict]:
+    items = re.findall(r'<div class="timeline-item[^"]*">(.*?)</div>\s*(?=<div class="timeline-item|<div class="show-more)',
+                       page, re.S)
+    tweets = []
+    for block in items:
+        link = re.search(rf'href="/{screen_name}/status/(\d+)', block)
+        if not link:
+            continue
+        tid = int(link.group(1))
+        body = re.search(r'<div class="tweet-content[^"]*"[^>]*>(.*?)</div>', block, re.S)
+        text = html.unescape(re.sub(r"<[^>]+>", "", body.group(1))).strip() if body else None
+        # Nitter marca las respuestas con "replying-to"; es auto-respuesta (hilo)
+        # si el destinatario es la propia cuenta.
+        replying = re.search(r'<div class="replying-to">(.*?)</div>', block, re.S)
+        is_reply = 1 if replying else 0
+        is_self = 1 if replying and f"@{screen_name.lower()}" in replying.group(1).lower() else 0
+        tweets.append({
+            "tweet_id": tid,
+            "user_id": 0,  # se corrige después con el perfil
+            "text": text,
+            "is_retweet": 1 if "retweet-header" in block else 0,
+            "is_reply": is_reply,
+            "is_self_reply": is_self,
+            "likes": parse_nitter_stat(block, "heart"),
+            "retweets": parse_nitter_stat(block, "retweet"),
+            "replies": parse_nitter_stat(block, "comment"),
+            "permalink": f"https://x.com/{screen_name}/status/{tid}",
+            "source": f"nitter:{base}",
+        })
+    return tweets
+
+
 def fetch_nitter(screen_name: str) -> tuple[dict | None, list[dict]]:
     last_err: Exception | None = None
     for base in NITTER_INSTANCES:
-        try:
-            page = http_get(f"{base}/{screen_name}")
-        except Exception as e:  # noqa: BLE001 - probamos la siguiente instancia
-            last_err = e
-            continue
-        items = re.findall(r'<div class="timeline-item[^"]*">(.*?)</div>\s*(?=<div class="timeline-item|<div class="show-more)',
-                           page, re.S)
-        tweets = []
-        for block in items:
-            link = re.search(rf'href="/{screen_name}/status/(\d+)', block)
-            if not link:
+        tweets: dict[int, dict] = {}
+        # with_replies incluye las auto-respuestas con las que la cuenta amplía
+        # sus publicaciones (hilos); la portada solo trae los tweets raíz.
+        for path in (f"/{screen_name}", f"/{screen_name}/with_replies"):
+            try:
+                page = http_get(f"{base}{path}")
+            except Exception as e:  # noqa: BLE001 - probamos la siguiente instancia
+                last_err = e
                 continue
-            tid = int(link.group(1))
-            body = re.search(r'<div class="tweet-content[^"]*"[^>]*>(.*?)</div>', block, re.S)
-            text = html.unescape(re.sub(r"<[^>]+>", "", body.group(1))).strip() if body else None
-            tweets.append({
-                "tweet_id": tid,
-                "user_id": 0,  # se corrige después con el perfil
-                "text": text,
-                "is_retweet": 1 if "retweet-header" in block else 0,
-                "likes": parse_nitter_stat(block, "heart"),
-                "retweets": parse_nitter_stat(block, "retweet"),
-                "replies": parse_nitter_stat(block, "comment"),
-                "permalink": f"https://x.com/{screen_name}/status/{tid}",
-                "source": f"nitter:{base}",
-            })
+            for t in parse_nitter_page(page, screen_name, base):
+                tweets.setdefault(t["tweet_id"], t)
         if tweets:
-            return None, tweets
+            return None, list(tweets.values())
     if last_err:
         raise last_err
     return None, []
+
+
+def resolve_threads(conn: sqlite3.Connection) -> None:
+    """Rellena thread_root_id siguiendo la cadena de auto-respuestas."""
+    conn.execute("UPDATE tweets SET thread_root_id = tweet_id WHERE is_self_reply = 0")
+    conn.execute(
+        """WITH RECURSIVE chain(root_id, tweet_id) AS (
+               SELECT tweet_id, tweet_id FROM tweets WHERE is_self_reply = 0
+               UNION ALL
+               SELECT chain.root_id, t.tweet_id
+               FROM tweets t JOIN chain ON t.reply_to_id = chain.tweet_id
+               WHERE t.is_self_reply = 1
+           )
+           UPDATE tweets SET thread_root_id =
+               (SELECT root_id FROM chain WHERE chain.tweet_id = tweets.tweet_id)
+           WHERE is_self_reply = 1"""
+    )
 
 
 # --------------------------------------------------------------------------
@@ -253,6 +293,7 @@ def main() -> int:
         for t in tweets:
             t["user_id"] = t["user_id"] or uid
             upsert_tweet(conn, t)
+        resolve_threads(conn)
 
     n = conn.execute("SELECT COUNT(*) FROM tweets").fetchone()[0]
     print(f"Base de datos {db_path.name}: {n} tweets almacenados en total.")
